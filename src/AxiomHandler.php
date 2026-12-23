@@ -254,7 +254,7 @@ class AxiomHandler extends AbstractProcessingHandler
     private function formatRecord(LogRecord $record): array
     {
         $event = [
-            '_time' => $record->datetime->format('c'),
+            '_time' => $record->datetime->format('Y-m-d\TH:i:s.vP'),
             'level' => $record->level->name,
             'message' => $record->message,
             'channel' => $record->channel,

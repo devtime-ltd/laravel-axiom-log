@@ -13,6 +13,10 @@ class SpoolShipper
 {
     public const LINES_PER_BATCH = 1000;
 
+    private const PROGRESS_SUFFIX = '.offset';
+
+    private const REJECTED_STATUSES = [400, 413, 422];
+
     public function __construct(
         private readonly string $spoolDir,
         private readonly IngestClient $client,
@@ -20,17 +24,17 @@ class SpoolShipper
     ) {}
 
     /**
-     * @return array{shipped: int, failed: int, dropped: int}
+     * @return array{shipped: int, failed: int, dropped: int, rejected: int}
      */
     public function ship(): array
     {
-        $shipped = $failed = $dropped = 0;
+        $result = ['shipped' => 0, 'failed' => 0, 'dropped' => 0, 'rejected' => 0];
 
         if (! is_dir($this->spoolDir)) {
-            return ['shipped' => 0, 'failed' => 0, 'dropped' => 0];
+            return $result;
         }
 
-        $dropped += $this->enforceCap();
+        $result['dropped'] = $this->enforceCap();
 
         // Claim the live spool by renaming it; writers recreate it on next append.
         foreach (glob($this->spoolDir.'/*.ndjson') ?: [] as $live) {
@@ -38,69 +42,165 @@ class SpoolShipper
             @rename($live, $claim);
         }
 
+        $this->removeOrphanedProgress();
+
         foreach (glob($this->spoolDir.'/*.shipping') ?: [] as $file) {
-            [$ok, $count] = $this->shipFile($file);
-            if ($ok) {
-                $shipped += $count;
+            $outcome = $this->shipFile($file);
+            $result['shipped'] += $outcome['shipped'];
+            $result['rejected'] += $outcome['rejected'];
+            $result['failed'] += $outcome['failed'];
+
+            if ($outcome['done']) {
                 @unlink($file);
-            } else {
-                $failed += $count;
+                @unlink($file.self::PROGRESS_SUFFIX);
             }
         }
 
-        return ['shipped' => $shipped, 'failed' => $failed, 'dropped' => $dropped];
+        return $result;
     }
 
     /**
-     * @return array{0: bool, 1: int}
+     * @return array{shipped: int, rejected: int, failed: int, done: bool}
      */
     private function shipFile(string $file): array
     {
+        $outcome = ['shipped' => 0, 'rejected' => 0, 'failed' => 0, 'done' => false];
+
         $handle = @fopen($file, 'r');
         if ($handle === false) {
-            return [false, 0];
+            return $outcome;
         }
 
+        fseek($handle, $this->readProgress($file));
         $events = [];
-        $count = 0;
-        $ok = true;
 
-        while (($line = fgets($handle)) !== false) {
-            $decoded = json_decode($line, true);
-            if (! is_array($decoded)) {
-                continue; // torn or corrupt line; skip rather than block the spool
+        while (true) {
+            $line = fgets($handle);
+            if ($line !== false) {
+                $decoded = json_decode($line, true);
+                if (is_array($decoded)) {
+                    $events[] = $decoded;
+                }
+                if (count($events) < self::LINES_PER_BATCH) {
+                    continue;
+                }
             }
-            $events[] = $decoded;
-            $count++;
 
-            if (count($events) >= self::LINES_PER_BATCH) {
-                $ok = $ok && $this->sendBatch($events);
+            if ($events !== []) {
+                $reply = $this->sendBatch($events);
+
+                if ($reply['status'] >= 200 && $reply['status'] < 300) {
+                    $outcome['shipped'] += count($events);
+                } elseif (in_array($reply['status'], self::REJECTED_STATUSES, true)) {
+                    $outcome['rejected'] += count($events);
+                    $this->warnRejected($file, count($events), $reply);
+                } else {
+                    $outcome['failed'] = count($events) + $this->countRemaining($handle);
+                    fclose($handle);
+
+                    return $outcome;
+                }
+
                 $events = [];
+                $this->saveProgress($file, (int) ftell($handle));
+            }
+
+            if ($line === false) {
+                break;
             }
         }
-        fclose($handle);
 
-        if ($events !== []) {
-            $ok = $ok && $this->sendBatch($events);
+        fclose($handle);
+        $outcome['done'] = true;
+
+        return $outcome;
+    }
+
+    /**
+     * @param  resource  $handle
+     */
+    private function countRemaining($handle): int
+    {
+        $count = 0;
+        while (($line = fgets($handle)) !== false) {
+            if (is_array(json_decode($line, true))) {
+                $count++;
+            }
         }
 
-        return [$ok, $count];
+        return $count;
     }
 
     /**
      * @param  list<array<string, mixed>>  $events
+     * @return array{status: int, body: string, error: string}
      */
-    private function sendBatch(array $events): bool
+    private function sendBatch(array $events): array
     {
         try {
             $json = json_encode($events, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\JsonException) {
-            return true; // unshippable; treat as done rather than retrying forever
+            return ['status' => 200, 'body' => '', 'error' => '']; // unshippable; treat as done rather than retrying forever
         }
 
-        ['status' => $status] = $this->client->send($json);
+        $reply = $this->client->send($json);
 
-        return $status >= 200 && $status < 300;
+        return [
+            'status' => (int) $reply['status'],
+            'body' => (string) ($reply['body'] ?? ''),
+            'error' => (string) ($reply['error'] ?? ''),
+        ];
+    }
+
+    private function readProgress(string $file): int
+    {
+        $saved = @file_get_contents($file.self::PROGRESS_SUFFIX);
+        if ($saved === false || ! ctype_digit(trim($saved))) {
+            return 0;
+        }
+
+        $offset = (int) trim($saved);
+
+        return $offset <= (int) @filesize($file) ? $offset : 0;
+    }
+
+    private function saveProgress(string $file, int $offset): void
+    {
+        $sidecar = $file.self::PROGRESS_SUFFIX;
+        if (@file_put_contents($sidecar.'.tmp', (string) $offset) !== false) {
+            @rename($sidecar.'.tmp', $sidecar);
+        }
+    }
+
+    private function removeOrphanedProgress(): void
+    {
+        foreach (['', '.tmp'] as $tail) {
+            $suffix = self::PROGRESS_SUFFIX.$tail;
+            foreach (glob($this->spoolDir.'/*'.$suffix) ?: [] as $sidecar) {
+                if (! file_exists(substr($sidecar, 0, -strlen($suffix)))) {
+                    @unlink($sidecar);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array{status: int, body: string, error: string}  $reply
+     */
+    private function warnRejected(string $file, int $records, array $reply): void
+    {
+        $detail = $reply['body'] !== '' ? $reply['body'] : 'no response body';
+        if (strlen($detail) > 500) {
+            $detail = substr($detail, 0, 500).'... (truncated)';
+        }
+
+        try {
+            error_log(sprintf(
+                'laravel-axiom-log: Axiom rejected a batch from %s with HTTP %d (%s); dropped %d record(s).',
+                $file, $reply['status'], $detail, $records,
+            ));
+        } catch (\Throwable) {
+        }
     }
 
     /**
@@ -109,7 +209,10 @@ class SpoolShipper
      */
     private function enforceCap(): int
     {
-        $files = glob($this->spoolDir.'/*') ?: [];
+        $files = array_filter(
+            glob($this->spoolDir.'/*') ?: [],
+            fn ($f) => ! str_ends_with($f, self::PROGRESS_SUFFIX) && ! str_ends_with($f, self::PROGRESS_SUFFIX.'.tmp'),
+        );
         usort($files, fn ($a, $b) => filemtime($a) <=> filemtime($b));
 
         $total = array_sum(array_map(fn ($f) => (int) @filesize($f), $files));
@@ -121,6 +224,7 @@ class SpoolShipper
             }
             $total -= (int) @filesize($file);
             @unlink($file);
+            @unlink($file.self::PROGRESS_SUFFIX);
             $droppedFiles++;
         }
 

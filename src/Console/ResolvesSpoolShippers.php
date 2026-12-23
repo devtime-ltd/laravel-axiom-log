@@ -44,10 +44,10 @@ trait ResolvesSpoolShippers
     {
         foreach ($shippers as $name => $shipper) {
             $result = $shipper->ship();
-            if ($result['shipped'] || $result['failed'] || $result['dropped']) {
+            if ($result['shipped'] || $result['failed'] || $result['dropped'] || $result['rejected']) {
                 $this->line(sprintf(
-                    '[%s] shipped=%d failed=%d dropped-files=%d',
-                    $name, $result['shipped'], $result['failed'], $result['dropped'],
+                    '[%s] shipped=%d failed=%d dropped-files=%d rejected=%d',
+                    $name, $result['shipped'], $result['failed'], $result['dropped'], $result['rejected'],
                 ));
             }
         }

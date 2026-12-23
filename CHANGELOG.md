@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- The spool shipper no longer sends batches again that Axiom has already accepted. When any batch in a spool file failed, the whole file was kept, and on the next pass every batch in it was sent again, duplicating the records already taken. The shipper now records its place after each batch in a sidecar file (`<file>.offset`) and resumes at the first unsent batch, on the next pass or after a restart. Spool files claimed by an earlier version have no sidecar and are shipped from their start.
+- A batch Axiom rejects permanently (HTTP 400, 413 or 422) no longer blocks its spool file. It was retried on every pass, holding back the batches behind it until the size cap evicted the file. It is now dropped once with a warning naming the status and the number of records, counted under a new `rejected` key in the shipper's result and in the output of `axiom-log:ship` and `axiom-log:daemon`, and the rest of the file ships. Other failures, 401 and 403 included, are retried from the same batch on the next pass.
+- `failed` in the shipper's result now counts only the records still waiting to be sent, not every record in a file that had a failure.
+
 ## [0.9.0] - 2026-07-22
 
 ### Changed

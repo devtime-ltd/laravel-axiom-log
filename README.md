@@ -29,6 +29,8 @@ Add a log channel to your `config/logging.php`:
 
 `host` (default: `https://api.axiom.co`), `batchSize` (default: `50`), `timeout` (default: `5` seconds, applied to ingest cURL calls) and `shutdownTimeout` (default: `2` seconds, applied when flushing during PHP shutdown so an Axiom outage cannot stall the request) can be added to `handler_with` if you need non-default values.
 
+For a dataset on a non-US edge deployment, set `edge` as well (see [Edge deployments](#edge-deployments-eu)).
+
 Then add `axiom` to your `LOG_STACK`, or use it directly:
 
 ```php
@@ -59,6 +61,20 @@ Need multiple Axiom channels with different datasets? Just define more entries:
     'processors' => [PsrLogMessageProcessor::class],
 ],
 ```
+
+## Edge deployments (EU)
+
+By default the handler posts to Axiom's legacy ingest endpoint (`https://api.axiom.co/v1/datasets/{dataset}/ingest`), which only writes to datasets on the US East 1 edge deployment. For a dataset on another edge deployment, such as EU Central 1, set `edge` to that deployment's base domain:
+
+```php
+'handler_with' => [
+    'apiToken' => env('AXIOM_LOG_TOKEN'),
+    'dataset'  => env('AXIOM_LOG_DATASET'),
+    'edge'     => env('AXIOM_LOG_EDGE'), // e.g. eu-central-1.aws.edge.axiom.co
+],
+```
+
+With `edge` set, records go to `https://{edge}/v1/ingest/{dataset}` and `host` is not used. `edge` takes a bare domain or a full base URL (`https://eu-central-1.aws.edge.axiom.co`); an empty value is treated as unset. It applies to both transports, including `axiom-log:daemon` and `axiom-log:ship`. Axiom lists the base domains in its [edge deployments reference](https://axiom.co/docs/reference/edge-deployments). The edge endpoint accepts API tokens only, not personal access tokens.
 
 ## Spool transport
 

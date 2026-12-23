@@ -185,6 +185,72 @@ describe('endpoint construction', function () {
         expect($handler->sent[0]['url'])
             ->toBe('https://api.axiom.co/v1/datasets/test-dataset/ingest');
     });
+
+    it('uses a custom host with the legacy path when no edge is set', function () {
+        $handler = new FakeAxiomHandler(
+            apiToken: 'test-token',
+            dataset: 'test-dataset',
+            host: 'https://axiom.example.test',
+        );
+        $handler->handle(makeLogRecord('hello'));
+        $handler->close();
+
+        expect($handler->sent[0]['url'])
+            ->toBe('https://axiom.example.test/v1/datasets/test-dataset/ingest');
+    });
+
+    it('uses the edge ingest endpoint when edge is a domain', function () {
+        $handler = new FakeAxiomHandler(
+            apiToken: 'test-token',
+            dataset: 'test-dataset',
+            edge: 'eu-central-1.aws.edge.axiom.co',
+        );
+        $handler->handle(makeLogRecord('hello'));
+        $handler->close();
+
+        expect($handler->sent[0]['url'])
+            ->toBe('https://eu-central-1.aws.edge.axiom.co/v1/ingest/test-dataset');
+    });
+
+    it('accepts edge as a full base URL with a trailing slash', function () {
+        $handler = new FakeAxiomHandler(
+            apiToken: 'test-token',
+            dataset: 'test-dataset',
+            edge: 'https://eu-central-1.aws.edge.axiom.co/',
+        );
+        $handler->handle(makeLogRecord('hello'));
+        $handler->close();
+
+        expect($handler->sent[0]['url'])
+            ->toBe('https://eu-central-1.aws.edge.axiom.co/v1/ingest/test-dataset');
+    });
+
+    it('prefers edge over host when both are set', function () {
+        $handler = new FakeAxiomHandler(
+            apiToken: 'test-token',
+            dataset: 'test-dataset',
+            host: 'https://axiom.example.test',
+            edge: 'eu-central-1.aws.edge.axiom.co',
+        );
+        $handler->handle(makeLogRecord('hello'));
+        $handler->close();
+
+        expect($handler->sent[0]['url'])
+            ->toBe('https://eu-central-1.aws.edge.axiom.co/v1/ingest/test-dataset');
+    });
+
+    it('treats an empty edge as unset', function () {
+        $handler = new FakeAxiomHandler(
+            apiToken: 'test-token',
+            dataset: 'test-dataset',
+            edge: '',
+        );
+        $handler->handle(makeLogRecord('hello'));
+        $handler->close();
+
+        expect($handler->sent[0]['url'])
+            ->toBe('https://api.axiom.co/v1/datasets/test-dataset/ingest');
+    });
 });
 
 describe('resilience', function () {

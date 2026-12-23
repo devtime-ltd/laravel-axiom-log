@@ -117,7 +117,7 @@ describe('record formatting', function () {
         $event = $payload[0];
 
         expect($event)
-            ->toHaveKey('_time', '2026-04-09T12:00:00+00:00')
+            ->toHaveKey('_time', '2026-04-09T12:00:00.000+00:00')
             ->toHaveKey('level', 'Error')
             ->toHaveKey('message', 'test message')
             ->toHaveKey('channel', 'test');

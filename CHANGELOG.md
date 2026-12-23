@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `edge` option (via `handler_with`) for datasets on a non-US Axiom edge deployment, such as EU Central 1. When set to the deployment's base domain (`eu-central-1.aws.edge.axiom.co`) or a full base URL, both the `http` transport and the spool shipper post to Axiom's edge ingest endpoint, `{edge}/v1/ingest/{dataset}`, instead of the legacy `{host}/v1/datasets/{dataset}/ingest`, which only reaches US East 1. Unset by default; existing configurations are unaffected.
+- PHP 8.5 in the CI matrix.
+
 ### Fixed
 
 - The spool shipper no longer sends batches again that Axiom has already accepted. When any batch in a spool file failed, the whole file was kept, and on the next pass every batch in it was sent again, duplicating the records already taken. The shipper now records its place after each batch in a sidecar file (`<file>.offset`) and resumes at the first unsent batch, on the next pass or after a restart. Spool files claimed by an earlier version have no sidecar and are shipped from their start.

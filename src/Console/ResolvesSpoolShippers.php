@@ -29,6 +29,7 @@ trait ResolvesSpoolShippers
                     apiToken: $with['apiToken'] ?? '',
                     dataset: $with['dataset'] ?? '',
                     host: $with['host'] ?? AxiomHandler::DEFAULT_HOST,
+                    edge: $with['edge'] ?? null,
                 ),
                 maxSpoolBytes: (int) ($with['spoolMaxBytes'] ?? 64 * 1024 * 1024),
             );

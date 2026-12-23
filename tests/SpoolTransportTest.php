@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use DevtimeLtd\LaravelAxiomLog\AxiomHandler;
+use DevtimeLtd\LaravelAxiomLog\Console\ResolvesSpoolShippers;
 use DevtimeLtd\LaravelAxiomLog\IngestClient;
 use DevtimeLtd\LaravelAxiomLog\SpoolShipper;
 use Monolog\Level;
@@ -402,4 +403,47 @@ test('the ship command prints rejected records', function () {
         proc_close($server);
         @unlink($router);
     }
+});
+
+test('ingest client builds the legacy URL by default', function () {
+    expect((new IngestClient('t', 'ds'))->url())
+        ->toBe('https://api.axiom.co/v1/datasets/ds/ingest');
+});
+
+test('ingest client uses a custom host with the legacy path when no edge is set', function () {
+    expect((new IngestClient('t', 'ds', host: 'https://axiom.example.test/'))->url())
+        ->toBe('https://axiom.example.test/v1/datasets/ds/ingest');
+});
+
+test('ingest client uses the edge ingest endpoint when edge is set', function () {
+    expect((new IngestClient('t', 'ds', host: 'https://axiom.example.test', edge: 'eu-central-1.aws.edge.axiom.co'))->url())
+        ->toBe('https://eu-central-1.aws.edge.axiom.co/v1/ingest/ds');
+});
+
+test('spool shippers resolved from channel config carry host and edge through', function () {
+    config()->set('logging.channels', [
+        'axiom-default' => ['handler_with' => ['transport' => 'spool', 'apiToken' => 't', 'dataset' => 'plain']],
+        'axiom-host' => ['handler_with' => ['transport' => 'spool', 'apiToken' => 't', 'dataset' => 'hosted', 'host' => 'https://axiom.example.test']],
+        'axiom-eu' => ['handler_with' => ['transport' => 'spool', 'apiToken' => 't', 'dataset' => 'eu', 'edge' => 'eu-central-1.aws.edge.axiom.co']],
+        'axiom-http' => ['handler_with' => ['apiToken' => 't', 'dataset' => 'direct', 'edge' => 'eu-central-1.aws.edge.axiom.co']],
+    ]);
+
+    $resolver = new class
+    {
+        use ResolvesSpoolShippers;
+
+        public function resolve(): array
+        {
+            return $this->spoolShippers();
+        }
+    };
+
+    $client = new ReflectionProperty(SpoolShipper::class, 'client');
+    $urls = array_map(fn (SpoolShipper $shipper) => $client->getValue($shipper)->url(), $resolver->resolve());
+
+    expect($urls)->toBe([
+        'axiom-default' => 'https://api.axiom.co/v1/datasets/plain/ingest',
+        'axiom-host' => 'https://axiom.example.test/v1/datasets/hosted/ingest',
+        'axiom-eu' => 'https://eu-central-1.aws.edge.axiom.co/v1/ingest/eu',
+    ]);
 });

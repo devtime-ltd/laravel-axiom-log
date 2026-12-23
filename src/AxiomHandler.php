@@ -59,6 +59,7 @@ class AxiomHandler extends AbstractProcessingHandler
         private readonly string $transport = 'http',
         private readonly ?string $spoolPath = null,
         private readonly int $spoolMaxBytes = 64 * 1024 * 1024,
+        private readonly ?string $edge = null,
     ) {
         parent::__construct($level, $bubble);
         $this->normalizer = new ExceptionContextNormalizer;
@@ -86,6 +87,17 @@ class AxiomHandler extends AbstractProcessingHandler
         }
 
         return $alive;
+    }
+
+    public static function ingestUrl(string $dataset, string $host = self::DEFAULT_HOST, ?string $edge = null): string
+    {
+        if ($edge === null || $edge === '') {
+            return rtrim($host, '/').'/v1/datasets/'.$dataset.'/ingest';
+        }
+
+        $base = str_contains($edge, '://') ? $edge : 'https://'.$edge;
+
+        return rtrim($base, '/').'/v1/ingest/'.$dataset;
     }
 
     protected function write(LogRecord $record): void
@@ -125,7 +137,7 @@ class AxiomHandler extends AbstractProcessingHandler
             return;
         }
 
-        $url = rtrim($this->host, '/').'/v1/datasets/'.$this->dataset.'/ingest';
+        $url = self::ingestUrl($this->dataset, $this->host, $this->edge);
         try {
             $json = json_encode($payload, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\JsonException) {

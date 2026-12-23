@@ -19,18 +19,22 @@ class IngestClient
         private readonly string $dataset,
         private readonly string $host = AxiomHandler::DEFAULT_HOST,
         private readonly int $timeout = AxiomHandler::DEFAULT_TIMEOUT,
+        private readonly ?string $edge = null,
     ) {}
+
+    public function url(): string
+    {
+        return AxiomHandler::ingestUrl($this->dataset, $this->host, $this->edge);
+    }
 
     /**
      * @return array{status: int, body: string, error: string}
      */
     public function send(string $json): array
     {
-        $url = rtrim($this->host, '/').'/v1/datasets/'.$this->dataset.'/ingest';
-
         $ch = $this->handle ??= curl_init();
         curl_setopt_array($ch, [
-            CURLOPT_URL => $url,
+            CURLOPT_URL => $this->url(),
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $json,
             CURLOPT_HTTPHEADER => [

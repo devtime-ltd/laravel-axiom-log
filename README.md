@@ -74,7 +74,9 @@ By default each request POSTs its log batch to Axiom synchronously, holding the 
 
 Run `php artisan axiom-log:daemon --interval=5` alongside your web server (one daemon per container, one `spoolPath` per channel), or schedule one-shot `axiom-log:ship` passes on single-host setups (`->everyFifteenSeconds()->withoutOverlapping()`).
 
-Failed sends are retried next pass, corrupt lines are skipped, and past `spoolMaxBytes` (default 64 MB) the oldest spool files are evicted and new batches dropped with a warning. Unshipped records are lost on container replacement (a few seconds' worth with a healthy shipper). A socket transport for Octane runtimes is tracked in [#18](https://github.com/devtime-ltd/laravel-axiom-log/issues/18).
+Corrupt lines are skipped, and past `spoolMaxBytes` (default 64 MB) the oldest spool files are evicted and new batches dropped with a warning. Unshipped records are lost on container replacement (a few seconds' worth with a healthy shipper). A socket transport for Octane runtimes is tracked in [#18](https://github.com/devtime-ltd/laravel-axiom-log/issues/18).
+
+Each spool file is sent in batches of 1,000 records, and after every batch Axiom accepts the shipper notes its place in a small `.offset` file beside it, so a later failure or a restart resumes at the first unsent batch rather than sending the file again. A batch Axiom refuses outright (HTTP 400, 413 or 422) is dropped with one warning and counted as `rejected`, and the rest of the file still ships. Any other failure, 401 and 403 included, stops that file at the failed batch until the next pass, while the other spool files carry on.
 
 ### Laravel Cloud
 

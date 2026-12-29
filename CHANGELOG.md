@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-29
+
 ### Added
 
 - `edge` option (via `handler_with`) for datasets on a non-US Axiom edge deployment, such as EU Central 1. When set to the deployment's base domain (`eu-central-1.aws.edge.axiom.co`) or a full base URL, both the `http` transport and the spool shipper post to Axiom's edge ingest endpoint, `{edge}/v1/ingest/{dataset}`, instead of the legacy `{host}/v1/datasets/{dataset}/ingest`, which only reaches US East 1. Unset by default; existing configurations are unaffected.

@@ -3,9 +3,13 @@
 declare(strict_types=1);
 
 use DevtimeLtd\LaravelAxiomLog\AxiomHandler;
+use DevtimeLtd\LaravelAxiomLog\Console\DaemonCommand;
 use DevtimeLtd\LaravelAxiomLog\Console\ResolvesSpoolShippers;
 use DevtimeLtd\LaravelAxiomLog\IngestClient;
 use DevtimeLtd\LaravelAxiomLog\SpoolShipper;
+use Illuminate\Console\Signals;
+use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Facades\Artisan;
 use Monolog\Level;
 use Monolog\LogRecord;
 
@@ -176,11 +180,11 @@ function spoolLines(string $dir, int $count, string $name = 'ds.ndjson', int $fr
 }
 
 /**
- * @param  list<int>  $statuses  replies in order; 200 once they run out
+ * @param  list<int|array{status: int, retry_after?: int}>  $replies  replies in order; 200 once they run out
  */
-function scriptedClient(array $statuses = []): IngestClient
+function scriptedClient(array $replies = []): IngestClient
 {
-    return new class($statuses) extends IngestClient
+    return new class($replies) extends IngestClient
     {
         /** @var list<list<string>> */
         public array $received = [];
@@ -188,7 +192,10 @@ function scriptedClient(array $statuses = []): IngestClient
         /** @var list<string> */
         public array $accepted = [];
 
-        public function __construct(private array $statuses)
+        /** @var (\Closure(): void)|null */
+        public ?Closure $onSend = null;
+
+        public function __construct(private array $replies)
         {
             parent::__construct('t', 'ds');
         }
@@ -197,13 +204,17 @@ function scriptedClient(array $statuses = []): IngestClient
         {
             $messages = array_column(json_decode($json, true), 'message');
             $this->received[] = $messages;
+            if ($this->onSend) {
+                ($this->onSend)();
+            }
 
-            $status = array_shift($this->statuses) ?? 200;
-            if ($status >= 200 && $status < 300) {
+            $reply = array_shift($this->replies) ?? 200;
+            $reply = is_int($reply) ? ['status' => $reply] : $reply;
+            if ($reply['status'] >= 200 && $reply['status'] < 300) {
                 array_push($this->accepted, ...$messages);
             }
 
-            return ['status' => $status, 'body' => '', 'error' => ''];
+            return ['status' => $reply['status'], 'body' => '', 'error' => '', 'retry_after' => $reply['retry_after'] ?? null];
         }
     };
 }
@@ -379,11 +390,10 @@ test('evicting a partly shipped file removes its progress too', function () {
         ->and(glob($dir.'/*'))->toBeEmpty();
 });
 
-test('the ship command prints rejected records', function () {
-    $dir = spoolDir();
-    spoolLines($dir, 3);
+function withFakeAxiom(string $routerCode, Closure $callback): mixed
+{
     $router = sys_get_temp_dir().'/axiom-fake-'.uniqid().'.php';
-    file_put_contents($router, '<?php http_response_code(400); echo "{}";');
+    file_put_contents($router, '<?php '.$routerCode);
     $port = random_int(20000, 40000);
     $server = proc_open([PHP_BINARY, '-S', '127.0.0.1:'.$port, $router], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
 
@@ -391,18 +401,146 @@ test('the ship command prints rejected records', function () {
         for ($i = 0; $i < 50 && ! @fsockopen('127.0.0.1', $port); $i++) {
             usleep(100_000);
         }
-        config()->set('logging.channels', [
-            'axiom' => ['handler_with' => ['transport' => 'spool', 'apiToken' => 't', 'dataset' => 'ds', 'host' => 'http://127.0.0.1:'.$port, 'spoolPath' => $dir]],
-        ]);
 
-        $this->artisan('axiom-log:ship')
-            ->expectsOutput('[axiom] shipped=0 failed=0 dropped-files=0 rejected=3')
-            ->assertExitCode(0);
+        return $callback('http://127.0.0.1:'.$port);
     } finally {
         proc_terminate($server);
         proc_close($server);
         @unlink($router);
     }
+}
+
+test('the ship command prints rejected records', function () {
+    $dir = spoolDir();
+    spoolLines($dir, 3);
+
+    withFakeAxiom('http_response_code(400); echo "{}";', function (string $host) use ($dir) {
+        config()->set('logging.channels', [
+            'axiom' => ['handler_with' => ['transport' => 'spool', 'apiToken' => 't', 'dataset' => 'ds', 'host' => $host, 'spoolPath' => $dir]],
+        ]);
+
+        $this->artisan('axiom-log:ship')
+            ->expectsOutput('[axiom] shipped=0 failed=0 dropped-files=0 rejected=3')
+            ->assertExitCode(0);
+    });
+});
+
+test('the ship command prints the Retry-After', function () {
+    $dir = spoolDir();
+    spoolLines($dir, 3);
+
+    withFakeAxiom('http_response_code(503); header("Retry-After: 9");', function (string $host) use ($dir) {
+        config()->set('logging.channels', [
+            'axiom' => ['handler_with' => ['transport' => 'spool', 'apiToken' => 't', 'dataset' => 'ds', 'host' => $host, 'spoolPath' => $dir]],
+        ]);
+
+        $this->artisan('axiom-log:ship')
+            ->expectsOutput('[axiom] shipped=0 failed=3 dropped-files=0 rejected=0 retry-after=9s')
+            ->assertExitCode(0);
+    });
+});
+
+test('Retry-After is surfaced and ends the pass', function (int $status) {
+    $dir = spoolDir();
+    spoolLines($dir, 2, 'a.ndjson.1.shipping');
+    spoolLines($dir, 2, 'b.ndjson.1.shipping', from: 100);
+    $client = scriptedClient([['status' => $status, 'retry_after' => 30]]);
+
+    $result = (new SpoolShipper($dir, $client))->ship();
+
+    expect($result)->toMatchArray(['shipped' => 0, 'failed' => 2, 'retry_after' => 30])
+        ->and($client->received)->toHaveCount(1);
+})->with([429, 503]);
+
+test('stop finishes the batch in flight, records progress and ships nothing more', function () {
+    $dir = spoolDir();
+    spoolLines($dir, 2500);
+    $client = scriptedClient();
+    $shipper = new SpoolShipper($dir, $client);
+    $client->onSend = fn () => $shipper->stop();
+
+    $result = $shipper->ship();
+    $afterStop = $shipper->ship();
+    $resumed = scriptedClient();
+    (new SpoolShipper($dir, $resumed))->ship();
+
+    expect($result)->toMatchArray(['shipped' => 1000, 'failed' => 0])
+        ->and($afterStop['shipped'])->toBe(0)
+        ->and($client->received)->toHaveCount(1)
+        ->and($resumed->accepted)->toBe(messageRange(1000, 2499));
+});
+
+function runDaemonWith(string $dir, IngestClient $client): int
+{
+    $command = new class($dir, $client) extends DaemonCommand
+    {
+        public function __construct(private string $dir, private IngestClient $client)
+        {
+            parent::__construct();
+        }
+
+        protected function spoolShippers(): array
+        {
+            return ['test' => new SpoolShipper($this->dir, $this->client)];
+        }
+    };
+    app(Kernel::class)->registerCommand($command);
+    Signals::resolveAvailabilityUsing(fn () => true);
+
+    try {
+        return Artisan::call('axiom-log:daemon', ['--interval' => 1]);
+    } finally {
+        Signals::resolveAvailabilityUsing(fn () => false);
+    }
+}
+
+test('the daemon stops on SIGTERM after the batch in flight and keeps its progress', function () {
+    $dir = spoolDir();
+    spoolLines($dir, 2500);
+    $client = scriptedClient();
+    $client->onSend = fn () => posix_kill(getmypid(), SIGTERM);
+
+    $exit = runDaemonWith($dir, $client);
+
+    expect($exit)->toBe(0)
+        ->and($client->received)->toHaveCount(1)
+        ->and(glob($dir.'/*.shipping'))->toHaveCount(1);
+})->skip(! extension_loaded('pcntl') || ! function_exists('posix_kill'), 'needs the pcntl and posix extensions');
+
+test('the daemon waits at least the Retry-After before its next pass', function () {
+    $dir = spoolDir();
+    spoolLines($dir, 3);
+    $client = scriptedClient([['status' => 429, 'retry_after' => 2]]);
+    $sentAt = [];
+    $client->onSend = function () use (&$sentAt) {
+        $sentAt[] = microtime(true);
+        if (count($sentAt) === 2) {
+            posix_kill(getmypid(), SIGTERM);
+        }
+    };
+
+    runDaemonWith($dir, $client);
+
+    expect($sentAt)->toHaveCount(2)
+        ->and($sentAt[1] - $sentAt[0])->toBeGreaterThanOrEqual(2.0)
+        ->and($client->accepted)->toBe(messageRange(0, 2));
+})->skip(! extension_loaded('pcntl') || ! function_exists('posix_kill'), 'needs the pcntl and posix extensions');
+
+test('ingest client returns the Retry-After a server sends', function () {
+    $reply = withFakeAxiom(
+        'http_response_code(429); header("Retry-After: 7"); echo "{}";',
+        fn (string $host) => (new IngestClient('t', 'ds', host: $host))->send('[]'),
+    );
+
+    expect($reply['status'])->toBe(429)
+        ->and($reply['retry_after'])->toBe(7);
+});
+
+test('Retry-After is read as seconds or as an HTTP date', function () {
+    expect(IngestClient::parseRetryAfter(' 120 '))->toBe(120)
+        ->and(IngestClient::parseRetryAfter(gmdate('D, d M Y H:i:s', time() + 60).' GMT'))->toBeGreaterThanOrEqual(59)->toBeLessThanOrEqual(60)
+        ->and(IngestClient::parseRetryAfter(gmdate('D, d M Y H:i:s', time() - 60).' GMT'))->toBe(0)
+        ->and(IngestClient::parseRetryAfter('soon'))->toBeNull();
 });
 
 test('ingest client builds the legacy URL by default', function () {

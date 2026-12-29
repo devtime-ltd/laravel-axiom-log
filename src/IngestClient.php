@@ -28,10 +28,11 @@ class IngestClient
     }
 
     /**
-     * @return array{status: int, body: string, error: string}
+     * @return array{status: int, body: string, error: string, retry_after: int|null}
      */
     public function send(string $json): array
     {
+        $retryAfter = null;
         $ch = $this->handle ??= curl_init();
         curl_setopt_array($ch, [
             CURLOPT_URL => $this->url(),
@@ -44,6 +45,15 @@ class IngestClient
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => $this->timeout,
             CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_HEADERFUNCTION => function ($ch, string $header) use (&$retryAfter): int {
+                if (str_starts_with($header, 'HTTP/')) {
+                    $retryAfter = null;
+                } elseif (stripos($header, 'retry-after:') === 0) {
+                    $retryAfter = self::parseRetryAfter(substr($header, 12));
+                }
+
+                return strlen($header);
+            },
         ]);
 
         $response = curl_exec($ch);
@@ -54,7 +64,20 @@ class IngestClient
             'status' => $status,
             'body' => is_string($response) ? $response : '',
             'error' => $error,
+            'retry_after' => $retryAfter,
         ];
+    }
+
+    public static function parseRetryAfter(string $value): ?int
+    {
+        $value = trim($value);
+        if (ctype_digit($value)) {
+            return (int) $value;
+        }
+
+        $at = strtotime($value);
+
+        return $at === false ? null : max(0, $at - time());
     }
 
     public function __destruct()

@@ -6,6 +6,8 @@
 
 - `edge` option (via `handler_with`) for datasets on a non-US Axiom edge deployment, such as EU Central 1. When set to the deployment's base domain (`eu-central-1.aws.edge.axiom.co`) or a full base URL, both the `http` transport and the spool shipper post to Axiom's edge ingest endpoint, `{edge}/v1/ingest/{dataset}`, instead of the legacy `{host}/v1/datasets/{dataset}/ingest`, which only reaches US East 1. Unset by default; existing configurations are unaffected.
 - PHP 8.5 in the CI matrix.
+- When a failed batch's reply has a `Retry-After` header, the shipper ends that channel's pass and `axiom-log:daemon` waits at least that long before its next pass, up to five minutes. `IngestClient::send()` and the shipper's result return the wait in seconds as `retry_after`, and both commands print it as `retry-after`.
+- `axiom-log:daemon` exits cleanly on SIGTERM and SIGINT when the `pcntl` extension is loaded: it finishes the batch in flight, records its place and stops.
 
 ### Changed
 

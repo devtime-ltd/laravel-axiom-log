@@ -17,20 +17,27 @@ class SpoolShipper
 
     private const REJECTED_STATUSES = [400, 413, 422];
 
+    private bool $stopping = false;
+
     public function __construct(
         private readonly string $spoolDir,
         private readonly IngestClient $client,
         private readonly int $maxSpoolBytes = 64 * 1024 * 1024,
     ) {}
 
+    public function stop(): void
+    {
+        $this->stopping = true;
+    }
+
     /**
-     * @return array{shipped: int, failed: int, dropped: int, rejected: int}
+     * @return array{shipped: int, failed: int, dropped: int, rejected: int, retry_after: int|null}
      */
     public function ship(): array
     {
-        $result = ['shipped' => 0, 'failed' => 0, 'dropped' => 0, 'rejected' => 0];
+        $result = ['shipped' => 0, 'failed' => 0, 'dropped' => 0, 'rejected' => 0, 'retry_after' => null];
 
-        if (! is_dir($this->spoolDir)) {
+        if (! is_dir($this->spoolDir) || $this->stopping) {
             return $result;
         }
 
@@ -45,6 +52,10 @@ class SpoolShipper
         $this->removeOrphanedProgress();
 
         foreach (glob($this->spoolDir.'/*.shipping') ?: [] as $file) {
+            if ($this->stopping) {
+                break;
+            }
+
             $outcome = $this->shipFile($file);
             $result['shipped'] += $outcome['shipped'];
             $result['rejected'] += $outcome['rejected'];
@@ -54,17 +65,22 @@ class SpoolShipper
                 @unlink($file);
                 @unlink($file.self::PROGRESS_SUFFIX);
             }
+
+            if ($outcome['retry_after'] !== null) {
+                $result['retry_after'] = $outcome['retry_after'];
+                break;
+            }
         }
 
         return $result;
     }
 
     /**
-     * @return array{shipped: int, rejected: int, failed: int, done: bool}
+     * @return array{shipped: int, rejected: int, failed: int, done: bool, retry_after: int|null}
      */
     private function shipFile(string $file): array
     {
-        $outcome = ['shipped' => 0, 'rejected' => 0, 'failed' => 0, 'done' => false];
+        $outcome = ['shipped' => 0, 'rejected' => 0, 'failed' => 0, 'done' => false, 'retry_after' => null];
 
         $handle = @fopen($file, 'r');
         if ($handle === false) {
@@ -96,6 +112,7 @@ class SpoolShipper
                     $this->warnRejected($file, count($events), $reply);
                 } else {
                     $outcome['failed'] = count($events) + $this->countRemaining($handle);
+                    $outcome['retry_after'] = $reply['retry_after'];
                     fclose($handle);
 
                     return $outcome;
@@ -107,6 +124,12 @@ class SpoolShipper
 
             if ($line === false) {
                 break;
+            }
+
+            if ($this->stopping) {
+                fclose($handle);
+
+                return $outcome;
             }
         }
 
@@ -133,14 +156,14 @@ class SpoolShipper
 
     /**
      * @param  list<array<string, mixed>>  $events
-     * @return array{status: int, body: string, error: string}
+     * @return array{status: int, body: string, error: string, retry_after: int|null}
      */
     private function sendBatch(array $events): array
     {
         try {
             $json = json_encode($events, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
         } catch (\JsonException) {
-            return ['status' => 200, 'body' => '', 'error' => '']; // unshippable; treat as done rather than retrying forever
+            return ['status' => 200, 'body' => '', 'error' => '', 'retry_after' => null]; // unshippable; treat as done rather than retrying forever
         }
 
         $reply = $this->client->send($json);
@@ -149,6 +172,7 @@ class SpoolShipper
             'status' => (int) $reply['status'],
             'body' => (string) ($reply['body'] ?? ''),
             'error' => (string) ($reply['error'] ?? ''),
+            'retry_after' => $reply['retry_after'] ?? null,
         ];
     }
 
@@ -185,7 +209,7 @@ class SpoolShipper
     }
 
     /**
-     * @param  array{status: int, body: string, error: string}  $reply
+     * @param  array{status: int, body: string, error: string, retry_after: int|null}  $reply
      */
     private function warnRejected(string $file, int $records, array $reply): void
     {

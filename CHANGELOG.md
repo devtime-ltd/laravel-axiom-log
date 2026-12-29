@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A record written by another listener for `JobProcessed` or `JobExceptionOccurred` no longer waits in the buffer until the next job ends, or is lost if the worker is killed first. The flush listeners are now registered once the application has booted, so they run after listeners added while other providers boot.
+- Buffers are also flushed on `Looping`, before the worker looks for its next job, which sends anything written after a job's last flush.
+
 ## [0.10.0] - 2026-12-29
 
 ### Added

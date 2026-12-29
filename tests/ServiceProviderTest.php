@@ -1,10 +1,12 @@
 <?php
 
 use DevtimeLtd\LaravelAxiomLog\AxiomHandler;
+use DevtimeLtd\LaravelAxiomLog\Tests\Fixtures\LaterServiceProvider;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Queue\Events\JobExceptionOccurred;
 use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\Looping;
 use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Queue\WorkerOptions;
 use Illuminate\Support\Facades\Event;
@@ -74,6 +76,62 @@ it('flushes after a job exception', function () {
     }, new RuntimeException('boom')));
 
     expect($handler->sent)->toHaveCount(1);
+});
+
+dataset('job end events', [
+    'JobProcessed' => fn () => new JobProcessed('sync', new stdClass),
+    'JobExceptionOccurred' => fn () => new JobExceptionOccurred('sync', new stdClass, new RuntimeException('boom')),
+]);
+
+it('sends a line written by a later provider\'s listener for the same event', function (object $event) {
+    $this->rebootWithLaterProvider(LaterServiceProvider::class);
+    $handler = registerRecordingChannel();
+
+    Event::dispatch($event);
+
+    expect($handler->sent)->toHaveCount(1)
+        ->and($handler->sent[0]['json'])->toContain('attempt ended');
+})->with('job end events');
+
+it('spools a line written by a later provider\'s listener for the same event', function (object $event) {
+    $this->rebootWithLaterProvider(LaterServiceProvider::class);
+    $dir = sys_get_temp_dir().'/axiom-spool-test-'.uniqid();
+    config()->set('logging.channels.axiom', [
+        'driver' => 'monolog',
+        'handler' => AxiomHandler::class,
+        'handler_with' => [
+            'apiToken' => 'test-token',
+            'dataset' => 'ds',
+            'transport' => 'spool',
+            'spoolPath' => $dir,
+        ],
+    ]);
+
+    Event::dispatch($event);
+
+    $file = $dir.'/ds.ndjson';
+    expect($file)->toBeFile()
+        ->and(file_get_contents($file))->toContain('attempt ended');
+
+    unlink($file);
+    rmdir($dir);
+})->with('job end events');
+
+it('flushes when the worker loops', function () {
+    $handler = registerRecordingChannel();
+    Log::channel('axiom')->info('written after the last flush');
+
+    expect(Event::until(new Looping('sync', 'default')))->toBeNull()
+        ->and($handler->sent)->toHaveCount(1);
+});
+
+it('flushes when the worker loops even if a later provider\'s listener pauses it', function () {
+    $this->rebootWithLaterProvider(LaterServiceProvider::class);
+    $handler = registerRecordingChannel();
+    Log::channel('axiom')->info('written after the last flush');
+
+    expect(Event::until(new Looping('sync', 'default')))->toBeFalse()
+        ->and($handler->sent)->toHaveCount(1);
 });
 
 it('flushes when the worker stops', function () {

@@ -41,16 +41,24 @@ trait ResolvesSpoolShippers
     /**
      * @param  array<string, SpoolShipper>  $shippers
      */
-    protected function shipPass(array $shippers): void
+    protected function shipPass(array $shippers): ?int
     {
+        $retryAfter = null;
+
         foreach ($shippers as $name => $shipper) {
             $result = $shipper->ship();
             if ($result['shipped'] || $result['failed'] || $result['dropped'] || $result['rejected']) {
                 $this->line(sprintf(
-                    '[%s] shipped=%d failed=%d dropped-files=%d rejected=%d',
+                    '[%s] shipped=%d failed=%d dropped-files=%d rejected=%d%s',
                     $name, $result['shipped'], $result['failed'], $result['dropped'], $result['rejected'],
+                    $result['retry_after'] === null ? '' : ' retry-after='.$result['retry_after'].'s',
                 ));
             }
+            if ($result['retry_after'] !== null) {
+                $retryAfter = max($retryAfter ?? 0, $result['retry_after']);
+            }
         }
+
+        return $retryAfter;
     }
 }

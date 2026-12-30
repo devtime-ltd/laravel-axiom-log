@@ -16,11 +16,11 @@ use WeakReference;
  */
 class AxiomHandler extends AbstractProcessingHandler
 {
-    const DEFAULT_HOST = 'https://api.axiom.co';
+    const DEFAULT_HOST = IngestClient::DEFAULT_HOST;
 
     const DEFAULT_BATCH_SIZE = 50;
 
-    const DEFAULT_TIMEOUT = 5;
+    const DEFAULT_TIMEOUT = IngestClient::DEFAULT_TIMEOUT;
 
     const DEFAULT_SHUTDOWN_TIMEOUT = 2;
 
@@ -91,13 +91,7 @@ class AxiomHandler extends AbstractProcessingHandler
 
     public static function ingestUrl(string $dataset, string $host = self::DEFAULT_HOST, ?string $edge = null): string
     {
-        if ($edge === null || $edge === '') {
-            return rtrim($host, '/').'/v1/datasets/'.$dataset.'/ingest';
-        }
-
-        $base = str_contains($edge, '://') ? $edge : 'https://'.$edge;
-
-        return rtrim($base, '/').'/v1/ingest/'.$dataset;
+        return IngestClient::ingestUrl($dataset, $host, $edge);
     }
 
     protected function write(LogRecord $record): void

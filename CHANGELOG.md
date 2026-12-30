@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+
+- `vendor/bin/axiom-log`, a spool sender that does not start Laravel. `php vendor/bin/axiom-log daemon --interval=5` and `php vendor/bin/axiom-log ship` send the spool as `axiom-log:daemon` and `axiom-log:ship` do, and hold little more memory than PHP itself. It reads `AXIOM_LOG_TOKEN`, `AXIOM_LOG_DATASET` and `AXIOM_LOG_EDGE` from the environment or from `.env`, and takes `--spool`, `--dataset`, `--edge`, `--host`, `--max-bytes` and `--env-file`. One sender sends one spool folder. The Artisan commands are unchanged.
+- `IngestClient::DEFAULT_HOST`, `IngestClient::DEFAULT_TIMEOUT` and `IngestClient::ingestUrl()`. The same names on `AxiomHandler` remain and return the same values.
+
+### Fixed
+
+- `IngestClient` no longer calls `curl_close()`, which PHP 8.5 deprecates and which has done nothing since PHP 8.0.
+
 ## [0.10.1] - 2026-12-29
 
 ### Fixed

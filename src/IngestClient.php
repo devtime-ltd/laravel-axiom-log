@@ -11,20 +11,35 @@ namespace DevtimeLtd\LaravelAxiomLog;
  */
 class IngestClient
 {
+    public const DEFAULT_HOST = 'https://api.axiom.co';
+
+    public const DEFAULT_TIMEOUT = 5;
+
     /** @var \CurlHandle|null */
     private $handle = null;
 
     public function __construct(
         private readonly string $apiToken,
         private readonly string $dataset,
-        private readonly string $host = AxiomHandler::DEFAULT_HOST,
-        private readonly int $timeout = AxiomHandler::DEFAULT_TIMEOUT,
+        private readonly string $host = self::DEFAULT_HOST,
+        private readonly int $timeout = self::DEFAULT_TIMEOUT,
         private readonly ?string $edge = null,
     ) {}
 
     public function url(): string
     {
-        return AxiomHandler::ingestUrl($this->dataset, $this->host, $this->edge);
+        return self::ingestUrl($this->dataset, $this->host, $this->edge);
+    }
+
+    public static function ingestUrl(string $dataset, string $host = self::DEFAULT_HOST, ?string $edge = null): string
+    {
+        if ($edge === null || $edge === '') {
+            return rtrim($host, '/').'/v1/datasets/'.$dataset.'/ingest';
+        }
+
+        $base = str_contains($edge, '://') ? $edge : 'https://'.$edge;
+
+        return rtrim($base, '/').'/v1/ingest/'.$dataset;
     }
 
     /**
@@ -79,7 +94,6 @@ class IngestClient
 
         return $at === false ? null : max(0, $at - time());
     }
-
     public function __destruct()
     {
         if ($this->handle !== null) {

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace DevtimeLtd\LaravelAxiomLog\Console;
 
-use DevtimeLtd\LaravelAxiomLog\AxiomHandler;
 use DevtimeLtd\LaravelAxiomLog\IngestClient;
 use DevtimeLtd\LaravelAxiomLog\SpoolShipper;
 
@@ -28,7 +27,7 @@ trait ResolvesSpoolShippers
                 client: new IngestClient(
                     apiToken: $with['apiToken'] ?? '',
                     dataset: $with['dataset'] ?? '',
-                    host: $with['host'] ?? AxiomHandler::DEFAULT_HOST,
+                    host: $with['host'] ?? IngestClient::DEFAULT_HOST,
                     edge: $with['edge'] ?? null,
                 ),
                 maxSpoolBytes: (int) ($with['spoolMaxBytes'] ?? 64 * 1024 * 1024),

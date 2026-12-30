@@ -29,6 +29,9 @@
             "DevtimeLtd\\LaravelAxiomLog\\Tests\\": "tests/"
         }
     },
+    "bin": [
+        "bin/axiom-log"
+    ],
     "scripts": {
         "test": "pest"
     },

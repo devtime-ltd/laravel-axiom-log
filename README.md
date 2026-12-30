@@ -74,11 +74,11 @@ By default the handler posts to Axiom's legacy ingest endpoint (`https://api.axi
 ],
 ```
 
-With `edge` set, records go to `https://{edge}/v1/ingest/{dataset}` and `host` is not used. `edge` takes a bare domain or a full base URL (`https://eu-central-1.aws.edge.axiom.co`); an empty value is treated as unset. It applies to both transports, including `axiom-log:daemon` and `axiom-log:ship`. Axiom lists the base domains in its [edge deployments reference](https://axiom.co/docs/reference/edge-deployments). The edge endpoint accepts API tokens only, not personal access tokens.
+With `edge` set, records go to `https://{edge}/v1/ingest/{dataset}` and `host` is not used. `edge` takes a bare domain or a full base URL (`https://eu-central-1.aws.edge.axiom.co`); an empty value is treated as unset. It applies to both transports. The Artisan commands take it from the channel, and `vendor/bin/axiom-log` from `AXIOM_LOG_EDGE` or `--edge`. Axiom lists the base domains in its [edge deployments reference](https://axiom.co/docs/reference/edge-deployments). The edge endpoint accepts API tokens only, not personal access tokens.
 
 ## Spool transport
 
-By default each request POSTs its log batch to Axiom synchronously, holding the PHP worker for the round-trip. The `spool` transport appends batches to a local NDJSON file and ships them out-of-band:
+By default each request POSTs its log batch to Axiom synchronously, holding the PHP worker for the round-trip. The `spool` transport appends batches to a local NDJSON file, and a separate process sends them:
 
 ```php
 'handler_with' => [
@@ -88,15 +88,44 @@ By default each request POSTs its log batch to Axiom synchronously, holding the 
 ],
 ```
 
-Run `php artisan axiom-log:daemon --interval=5` alongside your web server (one daemon per container, one `spoolPath` per channel), or schedule one-shot `axiom-log:ship` passes on single-host setups (`->everyFifteenSeconds()->withoutOverlapping()`).
+Run the sender alongside your web server, from the application's root, one per container:
+
+```bash
+php vendor/bin/axiom-log daemon --interval=5
+```
+
+It does not start Laravel, so it holds little more memory than PHP itself. It reads `AXIOM_LOG_TOKEN`, `AXIOM_LOG_DATASET` and `AXIOM_LOG_EDGE` from the environment, or from `.env`, and sends the spool in `storage/logs/axiom-spool`. A value in the environment wins over the same name in `.env`.
+
+| Option | Default | |
+| --- | --- | --- |
+| `--spool` | `storage/logs/axiom-spool` | The channel's `spoolPath`, absolute or relative to where it is run. |
+| `--dataset` | `AXIOM_LOG_DATASET` | |
+| `--edge` | `AXIOM_LOG_EDGE` | |
+| `--host` | `https://api.axiom.co` | Used when no edge is set. |
+| `--max-bytes` | `67108864` | The channel's `spoolMaxBytes`. |
+| `--env-file` | `.env` | |
+
+The token is read only from `AXIOM_LOG_TOKEN`. One sender sends one spool folder, so an application with several spool channels runs one for each, or uses the Artisan commands below.
+
+On a single host you can schedule one pass at a time instead:
+
+```php
+Schedule::exec('php vendor/bin/axiom-log ship')
+    ->everyFifteenSeconds()
+    ->withoutOverlapping();
+```
 
 Corrupt lines are skipped, and past `spoolMaxBytes` (default 64 MB) the oldest spool files are evicted and new batches dropped with a warning. Unshipped records are lost on container replacement (a few seconds' worth with a healthy shipper). A socket transport for Octane runtimes is tracked in [#18](https://github.com/devtime-ltd/laravel-axiom-log/issues/18).
 
 Each spool file is sent in batches of 1,000 records, and after every batch Axiom accepts the shipper notes its place in a small `.offset` file beside it, so a later failure or a restart resumes at the first unsent batch rather than sending the file again. A batch Axiom refuses outright (HTTP 400, 413 or 422) is dropped with one warning and counted as `rejected`, and the rest of the file still ships. Any other failure, 401 and 403 included, stops that file at the failed batch until the next pass, while the other spool files carry on. If the reply has a `Retry-After` header, the pass ends there and the daemon waits at least that long before the next one, up to five minutes. On SIGTERM or SIGINT the daemon finishes the batch in flight and exits, where the `pcntl` extension is loaded.
 
+### Through Artisan
+
+`php artisan axiom-log:daemon --interval=5` and `php artisan axiom-log:ship` do the same job with Laravel started. They read their settings from the channels in `config/logging.php` and send every channel that uses the spool transport from one process. Use them if you have several spool channels, or settings that are only in that file.
+
 ### Laravel Cloud
 
-Add the daemon as a custom background process on the **App** compute cluster (Background processes → New background process → Custom worker), command `php artisan axiom-log:daemon --interval=5`, one process. Cloud spawns it once per replica, on the same instances that write the spool, restarts it if it exits, and bills it as part of the app compute already running.
+Add the sender as a custom background process on the **App** compute cluster (Background processes → New background process → Custom worker), command `php vendor/bin/axiom-log daemon --interval=5`, one process. Cloud spawns it once per replica, on the same instances that write the spool, restarts it if it exits, and bills it as part of the app compute already running.
 
 ## When records are sent
 

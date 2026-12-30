@@ -1,0 +1,11 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+require __DIR__.'/../src/IngestClient.php';
+require __DIR__.'/../src/SpoolShipper.php';
+require __DIR__.'/../src/EnvFile.php';
+require __DIR__.'/../src/Sender.php';
+
+exit((new DevtimeLtd\LaravelAxiomLog\Sender((string) getcwd(), getenv()))->run(array_slice($_SERVER['argv'], 1)));

@@ -94,10 +94,4 @@ class IngestClient
 
         return $at === false ? null : max(0, $at - time());
     }
-    public function __destruct()
-    {
-        if ($this->handle !== null) {
-            curl_close($this->handle);
-        }
-    }
 }
